@@ -156,7 +156,10 @@ class TestCharm(unittest.TestCase):
         self.open_mock().write.assert_called_once_with(data)
 
     @mock.patch("charm.merge_client_config")
-    def test_ssl_ca_and_ssl_public_key_use_separate_files(self, merge_client_config_mock):
+    @mock.patch("charm.ssl_ca_supported", return_value=True)
+    def test_ssl_ca_and_ssl_public_key_use_separate_files(
+        self, _supported, merge_client_config_mock
+    ):
         self.harness.begin()
 
         with self.assertLogs("charm", level="WARNING") as logs:
@@ -182,6 +185,38 @@ class TestCharm(unittest.TestCase):
         status = self.harness.charm.unit.status
         self.assertEqual(status.message, "Certificate does not exist!")
         self.assertIsInstance(status, BlockedStatus)
+
+    @mock.patch("charm.merge_client_config")
+    @mock.patch("charm.ssl_ca_supported", return_value=False)
+    def test_ssl_ca_unsupported_client_blocked(self, _supported, merge_client_config_mock):
+        """An ssl-ca config with a client that lacks support blocks the unit."""
+        self.harness.begin()
+        self.harness.update_config({"ssl-ca": "/etc/landscape/server.pem"})
+        status = self.harness.charm.unit.status
+        self.assertIn("does not support ssl-ca", status.message)
+        self.assertIsInstance(status, BlockedStatus)
+        merge_client_config_mock.assert_not_called()
+
+    @mock.patch("charm.merge_client_config")
+    @mock.patch("charm.ssl_ca_supported", return_value=False)
+    def test_ssl_ca_from_additional_config_unsupported_client_blocked(
+        self, _supported, merge_client_config_mock
+    ):
+        self.harness.begin()
+        self.harness.update_config(
+            {"additional-client-configuration": "[client]\nssl_ca = /etc/landscape/server.pem"}
+        )
+        status = self.harness.charm.unit.status
+        self.assertIn("does not support ssl-ca", status.message)
+        self.assertIsInstance(status, BlockedStatus)
+        merge_client_config_mock.assert_not_called()
+
+    @mock.patch("charm.merge_client_config")
+    @mock.patch("charm.ssl_ca_supported", return_value=True)
+    def test_ssl_ca_supported_client_configures(self, _supported, merge_client_config_mock):
+        self.harness.begin()
+        self.harness.update_config({"ssl-ca": "base64:" + base64.b64encode(b"cert").decode()})
+        merge_client_config_mock.assert_called_once()
 
     def test_relation_broken(self):
         self.harness.begin()
@@ -480,6 +515,22 @@ class TestCreateClientConfig(unittest.TestCase):
             with self.subTest(juju_config=juju_config):
                 create_client_config(juju_config, "title")
         logger_mock.warning.assert_not_called()
+
+
+class TestSslCaSupported(unittest.TestCase):
+    @mock.patch("charm.subprocess.run")
+    def test_supported(self, run_mock):
+        run_mock.return_value = mock.Mock(stdout="--ssl-ca SSL_CA  help", stderr="")
+        self.assertTrue(charm.ssl_ca_supported())
+
+    @mock.patch("charm.subprocess.run")
+    def test_unsupported(self, run_mock):
+        run_mock.return_value = mock.Mock(stdout="usage: landscape-config", stderr="")
+        self.assertFalse(charm.ssl_ca_supported())
+
+    @mock.patch("charm.subprocess.run", side_effect=OSError)
+    def test_missing_binary(self, _run_mock):
+        self.assertFalse(charm.ssl_ca_supported())
 
 
 class TestGetAddtionalClientConfiguration(unittest.TestCase):

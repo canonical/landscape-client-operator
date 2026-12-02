@@ -88,6 +88,19 @@ def parse_ssl_arg(value, cert_file=CERT_FILE):
     return value
 
 
+def ssl_ca_supported():
+    """Return True if the installed landscape-config supports --ssl-ca."""
+    try:
+        result = subprocess.run(
+            [CLIENT_CONFIG_CMD, "--help"],
+            capture_output=True,
+            text=True,
+        )
+    except OSError:
+        return False
+    return "--ssl-ca" in result.stdout or "--ssl-ca" in result.stderr
+
+
 def get_modified_env_vars():
     """
     Because the python path gets munged by the juju env, this grabs the current
@@ -320,8 +333,18 @@ class LandscapeClientCharm(CharmBase):
         else:
             raise ClientCharmError("Registration failed!")
 
+    def _ssl_ca_configured(self):
+        if self.config.get("ssl-ca"):
+            return True
+        return bool(get_additional_client_configuration(self.config).get("ssl_ca"))
+
     def run_landscape_client(self):
         self.unit.status = MaintenanceStatus("Configuring landscape client..")
+        if self._ssl_ca_configured() and not ssl_ca_supported():
+            raise ClientCharmError(
+                "The installed landscape-client does not support ssl-ca; "
+                "use ssl-public-key or upgrade the client."
+            )
         self.set_client_config()
         if self.is_registered():
             process_helper(["systemctl", "restart", "landscape-client"])
