@@ -13,6 +13,7 @@ from ops.testing import Harness
 
 import charm
 from charm import (
+    CERT_FILE,
     CLIENT_CONFIG_CMD,
     ClientCharmError,
     create_client_config,
@@ -20,6 +21,7 @@ from charm import (
     get_modified_env_vars,
     LandscapeClientCharm,
     merge_client_config,
+    SSL_CA_CERT_FILE,
 )
 
 
@@ -146,9 +148,36 @@ class TestCharm(unittest.TestCase):
         data = b"hello"
 
         data_b64 = "base64:" + base64.b64encode(data).decode()
-        self.harness.update_config({"ssl-public-key": data_b64})
+        with self.assertLogs("charm", level="WARNING") as logs:
+            self.harness.update_config({"ssl-public-key": data_b64})
 
+        self.assertIn("ssl-public-key option is deprecated", logs.output[0])
+        self.assertIn("Use ssl-ca instead", logs.output[0])
         self.open_mock().write.assert_called_once_with(data)
+
+    @mock.patch("charm.merge_client_config")
+    @mock.patch("charm.ssl_ca_supported", return_value=True)
+    def test_ssl_ca_and_ssl_public_key_use_separate_files(
+        self, _supported, merge_client_config_mock
+    ):
+        self.harness.begin()
+
+        with self.assertLogs("charm", level="WARNING") as logs:
+            self.harness.update_config(
+                {
+                    "ssl-ca": "base64:" + base64.b64encode(b"new").decode(),
+                    "ssl-public-key": "base64:" + base64.b64encode(b"old").decode(),
+                }
+            )
+
+        self.assertEqual(len(logs.output), 1)
+        self.assertIn("The client uses ssl-ca and ignores ssl-public-key", logs.output[0])
+        client_config = merge_client_config_mock.call_args.args[1]
+        self.assertEqual(client_config["ssl_ca"], SSL_CA_CERT_FILE)
+        self.assertEqual(client_config["ssl_public_key"], CERT_FILE)
+        self.open_mock.assert_any_call(SSL_CA_CERT_FILE, "wb")
+        self.open_mock.assert_any_call(CERT_FILE, "wb")
+        self.open_mock().write.assert_has_calls([mock.call(b"new"), mock.call(b"old")])
 
     def test_ssl_cert_invalid_file(self):
         self.harness.begin()
@@ -156,6 +185,38 @@ class TestCharm(unittest.TestCase):
         status = self.harness.charm.unit.status
         self.assertEqual(status.message, "Certificate does not exist!")
         self.assertIsInstance(status, BlockedStatus)
+
+    @mock.patch("charm.merge_client_config")
+    @mock.patch("charm.ssl_ca_supported", return_value=False)
+    def test_ssl_ca_unsupported_client_blocked(self, _supported, merge_client_config_mock):
+        """An ssl-ca config with a client that lacks support blocks the unit."""
+        self.harness.begin()
+        self.harness.update_config({"ssl-ca": "/etc/landscape/server.pem"})
+        status = self.harness.charm.unit.status
+        self.assertIn("does not support ssl-ca", status.message)
+        self.assertIsInstance(status, BlockedStatus)
+        merge_client_config_mock.assert_not_called()
+
+    @mock.patch("charm.merge_client_config")
+    @mock.patch("charm.ssl_ca_supported", return_value=False)
+    def test_ssl_ca_from_additional_config_unsupported_client_blocked(
+        self, _supported, merge_client_config_mock
+    ):
+        self.harness.begin()
+        self.harness.update_config(
+            {"additional-client-configuration": "[client]\nssl_ca = /etc/landscape/server.pem"}
+        )
+        status = self.harness.charm.unit.status
+        self.assertIn("does not support ssl-ca", status.message)
+        self.assertIsInstance(status, BlockedStatus)
+        merge_client_config_mock.assert_not_called()
+
+    @mock.patch("charm.merge_client_config")
+    @mock.patch("charm.ssl_ca_supported", return_value=True)
+    def test_ssl_ca_supported_client_configures(self, _supported, merge_client_config_mock):
+        self.harness.begin()
+        self.harness.update_config({"ssl-ca": "base64:" + base64.b64encode(b"cert").decode()})
+        merge_client_config_mock.assert_called_once()
 
     def test_relation_broken(self):
         self.harness.begin()
@@ -384,6 +445,92 @@ class TestCreateClientConfig(unittest.TestCase):
             expected,
             create_client_config({}, default_computer_title="computer_title"),
         )
+
+    @mock.patch("charm.os.path.isfile", return_value=True)
+    def test_deprecated_ssl_public_key_warns_with_additional_config(self, _isfile):
+        cases = (
+            (
+                {"additional-client-configuration": "[client]\nssl_public_key = /additional.crt"},
+                "/additional.crt",
+            ),
+            (
+                {
+                    "ssl-public-key": "/direct.crt",
+                    "additional-client-configuration": (
+                        "[client]\nssl_public_key = /additional.crt"
+                    ),
+                },
+                "/additional.crt",
+            ),
+            (
+                {
+                    "ssl-public-key": "/direct.crt",
+                    "additional-client-configuration": "[client]\nssl_public_key = ",
+                },
+                "",
+            ),
+        )
+        for juju_config, expected in cases:
+            with self.subTest(juju_config=juju_config):
+                with self.assertLogs("charm", level="WARNING") as logs:
+                    client_config = create_client_config(juju_config, "title")
+                self.assertEqual(len(logs.output), 1)
+                self.assertIn("ssl-public-key option is deprecated", logs.output[0])
+                self.assertEqual(client_config["ssl_public_key"], expected)
+
+    @mock.patch("charm.os.path.isfile", return_value=True)
+    def test_ssl_ca_without_ssl_public_key_does_not_warn(self, _isfile):
+        for juju_config in (
+            {"ssl-ca": "/direct.crt"},
+            {"additional-client-configuration": "[client]\nssl_ca = /additional.crt"},
+        ):
+            with self.subTest(juju_config=juju_config):
+                with mock.patch("charm.logger") as logger_mock:
+                    client_config = create_client_config(juju_config, "title")
+                logger_mock.warning.assert_not_called()
+                self.assertNotIn("ssl_public_key", client_config)
+
+    @mock.patch("charm.os.path.isfile", return_value=True)
+    def test_ssl_public_key_ignored_warning_with_additional_config(self, _isfile):
+        juju_config = {
+            "ssl-public-key": "/old.crt",
+            "additional-client-configuration": "[client]\nssl_ca = /new.crt",
+        }
+        with self.assertLogs("charm", level="WARNING") as logs:
+            client_config = create_client_config(juju_config, "title")
+
+        self.assertEqual(len(logs.output), 1)
+        self.assertIn("The client uses ssl-ca and ignores ssl-public-key", logs.output[0])
+        self.assertEqual(client_config["ssl_ca"], "/new.crt")
+        self.assertEqual(client_config["ssl_public_key"], "/old.crt")
+
+    @mock.patch("charm.logger")
+    def test_unset_ssl_public_key_does_not_warn(self, logger_mock):
+        for juju_config in (
+            {},
+            {"ssl-public-key": None},
+            {"ssl-public-key": ""},
+            {"additional-client-configuration": "[client]\nssl_public_key = "},
+        ):
+            with self.subTest(juju_config=juju_config):
+                create_client_config(juju_config, "title")
+        logger_mock.warning.assert_not_called()
+
+
+class TestSslCaSupported(unittest.TestCase):
+    @mock.patch("charm.subprocess.run")
+    def test_supported(self, run_mock):
+        run_mock.return_value = mock.Mock(stdout="--ssl-ca SSL_CA  help", stderr="")
+        self.assertTrue(charm.ssl_ca_supported())
+
+    @mock.patch("charm.subprocess.run")
+    def test_unsupported(self, run_mock):
+        run_mock.return_value = mock.Mock(stdout="usage: landscape-config", stderr="")
+        self.assertFalse(charm.ssl_ca_supported())
+
+    @mock.patch("charm.subprocess.run", side_effect=OSError)
+    def test_missing_binary(self, _run_mock):
+        self.assertFalse(charm.ssl_ca_supported())
 
 
 class TestGetAddtionalClientConfiguration(unittest.TestCase):
