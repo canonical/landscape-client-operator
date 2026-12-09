@@ -35,13 +35,23 @@ runs-on: [self-hosted, noble, amd64]
 runs-on-slim: [self-hosted, noble, amd64]
 
 imports:
-  - canonical/landscape-internal-docs/.github/workflows/shared/changelog-bot-infra.md@d627562cfa37544175061045d201f4304154a62e
+  - canonical/landscape-internal-docs/.github/workflows/shared/changelog-bot-infra.md@a747d43b0c2023055043629154abe253e59026e9
 
 # The agent never pushes directly; its file edits are turned into pull requests.
 # The shared component supplies the safe-outputs token, runners, threat
 # detection, and the docs push / add-comment handlers. What stays here is the
 # own-repo changelog PR, whose allowed-files is this repo's alone.
 safe-outputs:
+  # Run detection through the same Pi/OpenRouter route as the agent. gh-aw
+  # honors this explicit engine after github/gh-aw#86428; model-catalog: false
+  # keeps detection on the configured OpenRouter model instead of requiring a
+  # provider-advertised catalog entry or a separate Copilot credential.
+  threat-detection:
+    runs-on: [self-hosted, noble, amd64]
+    engine:
+      id: pi
+      model-provider: openai
+      model-catalog: false
   create-pull-request:
     # The own-repo changelog PR is created with the same PAT as the rest of the
     # safe_outputs job, not the default GITHUB_TOKEN: gh-aw binds that job to a
