@@ -4,10 +4,10 @@
 # Learn more at: https://juju.is/docs/sdk
 
 import base64
+import binascii
 import configparser
 import logging
 import os
-import re
 import socket
 import subprocess
 import sys
@@ -60,30 +60,41 @@ def log_info(text, event=None):
         event.log(text)
 
 
+B64_PREFIX = "base64:"
+
+
 def write_certificate(certificate, filename):
     """
     @param certificate Text of the certificate, base64 encoded.
     @param filename Full path to file to write
     """
+    try:
+        decoded = base64.b64decode(certificate, validate=True)
+    except binascii.Error as e:
+        log_error("Invalid base64 certificate: {}".format(e))
+        raise ClientCharmError("Invalid base64 certificate!") from e
+
     with open(filename, "wb") as file:
-        file.write(base64.b64decode(certificate))
+        file.write(decoded)
 
 
 def parse_ssl_arg(value, cert_file=CERT_FILE):
     """
-    If ssl config starts with 'base64' or is too long to be a file, decode
-    and write it to `cert_file`, return that path. Else
-    make sure the file exists and return the original value
+    If the value starts with "base64:", it is the base64-encoded certificate
+    itself: decode it, write it to `cert_file` and return that path.
+    Otherwise the value must be a path to an existing certificate file.
+    Whitespace (e.g. from a multi-line value) is ignored in base64 values.
     """
-    b64_prefix = "base64:"
-    if value.startswith(b64_prefix) or len(value) > 4096:
-        value = re.sub("^" + b64_prefix, "", value)
+    value = "".join(value.split())
+
+    if value.startswith(B64_PREFIX):
+        value = value[len(B64_PREFIX) :]
         write_certificate(value, cert_file)
-        value = cert_file
-    else:
-        if not os.path.isfile(value):
-            log_error("Cert {} does not exist!".format(value))
-            raise ClientCharmError("Certificate does not exist!")
+        return cert_file
+
+    if not os.path.isfile(value):
+        log_error("Cert {} does not exist!".format(value))
+        raise ClientCharmError("Certificate does not exist!")
 
     return value
 
