@@ -218,6 +218,28 @@ class TestCharm(unittest.TestCase):
         self.harness.update_config({"ssl-ca": "base64:" + base64.b64encode(b"cert").decode()})
         merge_client_config_mock.assert_called_once()
 
+    @mock.patch("charm.merge_client_config")
+    @mock.patch("charm.ssl_ca_supported", return_value=True)
+    def test_ssl_ca_invalid_base64_blocked(self, _supported, merge_client_config_mock):
+        """Invalid base64 blocks the unit instead of crashing the hook"""
+        self.harness.begin()
+        self.harness.update_config({"ssl-ca": "base64:not-valid-base64!!!"})
+        status = self.harness.charm.unit.status
+        self.assertEqual(status.message, "Invalid base64 certificate!")
+        self.assertIsInstance(status, BlockedStatus)
+        merge_client_config_mock.assert_not_called()
+
+    @mock.patch("charm.merge_client_config")
+    @mock.patch("charm.ssl_ca_supported", return_value=True)
+    def test_ssl_ca_unprefixed_base64_rejected(self, _supported, merge_client_config_mock):
+        """Inline base64 without the base64: prefix is treated as a file path"""
+        self.harness.begin()
+        self.harness.update_config({"ssl-ca": base64.b64encode(b"cert").decode()})
+        status = self.harness.charm.unit.status
+        self.assertEqual(status.message, "Certificate does not exist!")
+        self.assertIsInstance(status, BlockedStatus)
+        merge_client_config_mock.assert_not_called()
+
     def test_relation_broken(self):
         self.harness.begin()
         rel_id = self.harness.add_relation("container", "ubuntu")
