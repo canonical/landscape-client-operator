@@ -183,7 +183,10 @@ class TestCharm(unittest.TestCase):
         self.harness.begin()
         self.harness.update_config({"ssl-public-key": "/path/to/nowhere"})
         status = self.harness.charm.unit.status
-        self.assertEqual(status.message, "Certificate does not exist!")
+        self.assertEqual(
+            status.message,
+            "Certificate does not exist! If using an inline value, add the 'base64:' prefix.",
+        )
         self.assertIsInstance(status, BlockedStatus)
 
     @mock.patch("charm.merge_client_config")
@@ -217,6 +220,52 @@ class TestCharm(unittest.TestCase):
         self.harness.begin()
         self.harness.update_config({"ssl-ca": "base64:" + base64.b64encode(b"cert").decode()})
         merge_client_config_mock.assert_called_once()
+
+    @mock.patch("charm.merge_client_config")
+    @mock.patch("charm.ssl_ca_supported", return_value=True)
+    def test_ssl_ca_invalid_base64_blocked(self, _supported, merge_client_config_mock):
+        """Invalid base64 blocks the unit instead of crashing the hook"""
+        self.harness.begin()
+        self.harness.update_config({"ssl-ca": "base64:not-valid-base64!!!"})
+        status = self.harness.charm.unit.status
+        self.assertEqual(status.message, "Invalid base64 certificate!")
+        self.assertIsInstance(status, BlockedStatus)
+        merge_client_config_mock.assert_not_called()
+
+    @mock.patch("charm.merge_client_config")
+    @mock.patch("charm.ssl_ca_supported", return_value=True)
+    def test_ssl_ca_non_ascii_base64_blocked(self, _supported, merge_client_config_mock):
+        """Non-ASCII input raises ValueError, which must also block the unit"""
+        self.harness.begin()
+        self.harness.update_config({"ssl-ca": "base64:Y2VydA==é"})
+        status = self.harness.charm.unit.status
+        self.assertEqual(status.message, "Invalid base64 certificate!")
+        self.assertIsInstance(status, BlockedStatus)
+        merge_client_config_mock.assert_not_called()
+
+    @mock.patch("charm.merge_client_config")
+    @mock.patch("charm.ssl_ca_supported", return_value=True)
+    def test_ssl_ca_multiline_base64_decoded(self, _supported, merge_client_config_mock):
+        """Whitespace inside a base64: payload is ignored (multi-line values)"""
+        self.harness.begin()
+        data = base64.b64encode(b"cert").decode()
+        multiline = "base64:" + data[:4] + "\n" + data[4:]
+        self.harness.update_config({"ssl-ca": multiline})
+        self.open_mock().write.assert_any_call(b"cert")
+
+    @mock.patch("charm.merge_client_config")
+    @mock.patch("charm.ssl_ca_supported", return_value=True)
+    def test_ssl_ca_unprefixed_base64_rejected(self, _supported, merge_client_config_mock):
+        """Inline base64 without the base64: prefix is treated as a file path"""
+        self.harness.begin()
+        self.harness.update_config({"ssl-ca": base64.b64encode(b"cert").decode()})
+        status = self.harness.charm.unit.status
+        self.assertEqual(
+            status.message,
+            "Certificate does not exist! If using an inline value, add the 'base64:' prefix.",
+        )
+        self.assertIsInstance(status, BlockedStatus)
+        merge_client_config_mock.assert_not_called()
 
     def test_relation_broken(self):
         self.harness.begin()
@@ -477,6 +526,18 @@ class TestCreateClientConfig(unittest.TestCase):
                 self.assertEqual(len(logs.output), 1)
                 self.assertIn("ssl-public-key option is deprecated", logs.output[0])
                 self.assertEqual(client_config["ssl_public_key"], expected)
+
+    @mock.patch("charm.os.path.isfile", return_value=True)
+    def test_ssl_file_path_whitespace_preserved(self, isfile_mock):
+        """Whitespace in certificate file paths is preserved unchanged."""
+        for juju_config, key in (
+            ({"ssl-ca": "/etc/ssl/certs/company CA.pem"}, "ssl_ca"),
+            ({"ssl-public-key": "/etc/ssl/certs/company CA.pem"}, "ssl_public_key"),
+        ):
+            with self.subTest(juju_config=juju_config):
+                client_config = create_client_config(juju_config, "title")
+                self.assertEqual(client_config[key], "/etc/ssl/certs/company CA.pem")
+                isfile_mock.assert_any_call("/etc/ssl/certs/company CA.pem")
 
     @mock.patch("charm.os.path.isfile", return_value=True)
     def test_ssl_ca_without_ssl_public_key_does_not_warn(self, _isfile):
