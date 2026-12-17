@@ -183,7 +183,10 @@ class TestCharm(unittest.TestCase):
         self.harness.begin()
         self.harness.update_config({"ssl-public-key": "/path/to/nowhere"})
         status = self.harness.charm.unit.status
-        self.assertEqual(status.message, "Certificate does not exist!")
+        self.assertEqual(
+            status.message,
+            "Certificate does not exist! If using an inline value, add the 'base64:' prefix.",
+        )
         self.assertIsInstance(status, BlockedStatus)
 
     @mock.patch("charm.merge_client_config")
@@ -257,7 +260,10 @@ class TestCharm(unittest.TestCase):
         self.harness.begin()
         self.harness.update_config({"ssl-ca": base64.b64encode(b"cert").decode()})
         status = self.harness.charm.unit.status
-        self.assertEqual(status.message, "Certificate does not exist!")
+        self.assertEqual(
+            status.message,
+            "Certificate does not exist! If using an inline value, add the 'base64:' prefix.",
+        )
         self.assertIsInstance(status, BlockedStatus)
         merge_client_config_mock.assert_not_called()
 

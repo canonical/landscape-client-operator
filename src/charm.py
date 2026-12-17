@@ -95,7 +95,9 @@ def parse_ssl_arg(value, cert_file=CERT_FILE):
 
     if not os.path.isfile(value):
         log_error("Cert {} does not exist!".format(value))
-        raise ClientCharmError("Certificate does not exist!")
+        raise ClientCharmError(
+            "Certificate does not exist! If using an inline value, add the 'base64:' prefix."
+        )
 
     return value
 
