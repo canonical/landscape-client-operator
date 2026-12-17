@@ -77,8 +77,6 @@ safe-outputs:
     # diff hunk, so "insert one new dated section, never touch existing
     # sections" stays prompt-enforced.)
     allowed-files: ["CHANGELOG.md"]
-  add-comment:
-    target: "*"
 ---
 
 # Weekly changelog update
