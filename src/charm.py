@@ -70,7 +70,7 @@ def write_certificate(certificate, filename):
     """
     try:
         decoded = base64.b64decode(certificate, validate=True)
-    except binascii.Error as e:
+    except (binascii.Error, ValueError) as e:
         log_error("Invalid base64 certificate: {}".format(e))
         raise ClientCharmError("Invalid base64 certificate!") from e
 
@@ -85,9 +85,10 @@ def parse_ssl_arg(value, cert_file=CERT_FILE):
     Otherwise the value must be a path to an existing certificate file.
     Whitespace (e.g. from a multi-line value) is ignored in base64 values.
     """
-    value = "".join(value.split())
+    value = value.strip()
 
     if value.startswith(B64_PREFIX):
+        value = "".join(value.split())
         value = value[len(B64_PREFIX) :]
         write_certificate(value, cert_file)
         return cert_file
